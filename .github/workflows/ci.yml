@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -57,3 +61,36 @@ jobs:
         run: |
           curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz -C /tmp gitleaks
           /tmp/gitleaks git . --redact --no-banner
+
+  ci-result:
+    # Single stable check name for branch protection, regardless of how the matrices expand.
+    name: CI result
+    needs: [test, security]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          # Skipped jobs count as success for this required check.
+          # failure and cancelled still fail the aggregate.
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS"])
+          if isinstance(results, dict):
+              results = list(results.values())
+          elif isinstance(results, str):
+              results = [results]
+          allowed = {"success", "skipped"}
+          bad = [result for result in results if result not in allowed]
+          if not results or bad:
+              print("::error::one or more CI jobs failed or were cancelled", file=sys.stderr)
+              sys.exit(1)
+          PY
